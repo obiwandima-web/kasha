@@ -1,0 +1,7 @@
+{
+  "about": { "message": "Sends the sound of one tab to the Kasha app on this Mac. Nothing leaves the computer." },
+  "start": { "message": "Kasha: listen to this tab" },
+  "stop": { "message": "Kasha is listening to a tab. Click to stop" },
+  "closed": { "message": "Open Kasha on this Mac, then click again" },
+  "failed": { "message": "This page cannot be listened to. Open the tab with the call and click again" }
+}

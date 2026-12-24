@@ -1,0 +1,219 @@
+import AVFoundation
+import Speech
+import Translation
+
+struct Heard { let text: String; let start: Double; let length: Double; let final: Bool }
+
+/// Apple's on-device engines: the newer one where it knows the language, the dictation one (Russian, Dutch…) elsewhere.
+enum Engine {
+    case main(SpeechTranscriber), dictation(DictationTranscriber)
+
+    var module: any SpeechModule { switch self { case .main(let m): return m; case .dictation(let m): return m } }
+
+    static func make(_ lang: String, live: Bool) async throws -> Engine {
+        let want = Locale(identifier: lang)
+        // supportedLocale(equivalentTo:) answers ru_RU even for the engine without Russian, so trust only the list.
+        func pick(_ list: [Locale]) -> Locale? {
+            list.first { $0.identifier(.bcp47) == want.identifier(.bcp47) } ?? list.first { $0.language.languageCode == want.language.languageCode }
+        }
+        if let l = pick(await SpeechTranscriber.supportedLocales) {
+            return .main(SpeechTranscriber(locale: l, transcriptionOptions: [], reportingOptions: live ? [.volatileResults, .fastResults] : [], attributeOptions: [.audioTimeRange]))
+        }
+        if let l = pick(await DictationTranscriber.supportedLocales) {
+            return .dictation(DictationTranscriber(locale: l, contentHints: [], transcriptionOptions: [.punctuation],
+                                                   reportingOptions: live ? [.volatileResults, .frequentFinalization] : [.frequentFinalization], attributeOptions: [.audioTimeRange]))
+        }
+        throw KashaError(code: "language")
+    }
+
+    func results(_ f: @escaping (Heard) async -> Void) async throws {
+        func h(_ s: AttributedString, _ r: CMTimeRange, _ fin: Bool) -> Heard {
+            // The range can start before the first word, so take the time of the words themselves when it is there.
+            let words = s.runs.compactMap { $0.audioTimeRange }
+            let a = words.first?.start.seconds ?? r.start.seconds, b = words.last?.end.seconds ?? r.end.seconds
+            return Heard(text: String(s.characters).trimmingCharacters(in: .whitespacesAndNewlines), start: a, length: max(0, b - a), final: fin)
+        }
+        func phrase(_ x: Heard) -> Heard { Heard(text: x.text.prefix(1).uppercased() + x.text.dropFirst(), start: x.start, length: x.length, final: true) }
+        switch self {
+        case .main(let m): for try await r in m.results { await f(h(r.text, r.range, r.isFinal)) }
+        case .dictation(let m): for try await r in m.results {
+            guard r.isFinal else { await f(h(r.text, r.range, false)); continue }
+            // This engine writes no full stops, so a pause between words ends a phrase.
+            // Inside a phrase word times touch each other; even a short breath shows up as a gap.
+            var part = AttributedString(), last: Double?, any = false, n = 0
+            let runs = Array(r.text.runs)
+            for (i, run) in runs.enumerated() {
+                if let w = run.audioTimeRange {
+                    if let l = last, w.start.seconds - l >= 0.1, n >= 4, runs.count - i >= 3 {
+                        await f(phrase(h(part, r.range, true))); part = AttributedString(); any = true; n = 0
+                    }
+                    last = w.end.seconds; n += 1
+                }
+                part += AttributedString(r.text[run.range])
+            }
+            let rest = phrase(h(part, r.range, true))
+            if !rest.text.isEmpty || !any { await f(rest) }
+        }
+        }
+    }
+
+    static func install(_ lang: String, _ progress: @escaping (Double) -> Void) async throws {
+        let e = try await make(lang, live: true)
+        // An app may hold only a few languages at once: let go of the oldest one.
+        let held = await AssetInventory.reservedLocales
+        if held.count >= AssetInventory.maximumReservedLocales, let old = held.first { _ = await AssetInventory.release(reservedLocale: old) }
+        guard let r = try await AssetInventory.assetInstallationRequest(supporting: [e.module]) else { return }
+        let o = r.progress.observe(\.fractionCompleted) { p, _ in progress(p.fractionCompleted) }
+        defer { o.invalidate() }
+        try await r.downloadAndInstall()
+    }
+
+    static func ready(_ lang: String) async -> Bool {
+        guard let e = try? await make(lang, live: true) else { return false }
+        return await AssetInventory.status(forModules: [e.module]) == .installed
+    }
+
+    static func languages() async -> [[String: Any]] {
+        let main = await SpeechTranscriber.supportedLocales, dict = await DictationTranscriber.supportedLocales
+        let best = Set(main.compactMap { $0.language.languageCode?.identifier })
+        let all = main + dict.filter { !best.contains($0.language.languageCode?.identifier ?? "") }
+        return all.map { ["id": $0.identifier(.bcp47), "best": best.contains($0.language.languageCode?.identifier ?? "")] }
+    }
+}
+
+/// One side of the conversation: converts, stores and recognises its audio.
+final class Channel {
+    let who: String
+    var onHeard: ((Heard) -> Void)?
+    var onError: ((Error) -> Void)?
+    private(set) var level: Float = 0, peak: Float = 0
+    private let time: () -> Double
+    private let queue: DispatchQueue
+    private var analyzer: SpeechAnalyzer?, input: AsyncStream<AnalyzerInput>.Continuation?
+    private var format: AVAudioFormat!, converter: AVAudioConverter?, file: AVAudioFile?, fed = 0.0, reader: Task<Void, Never>?
+
+    init(_ who: String, time: @escaping () -> Double) { self.who = who; self.time = time; queue = DispatchQueue(label: "kasha." + who) }
+
+    func start(lang: String, audio: URL?) async throws {
+        let e = try await Engine.make(lang, live: true)
+        guard let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [e.module]) else { throw KashaError(code: "language") }
+        format = f
+        // ADTS stays playable if the app is killed mid-meeting; an m4a would not.
+        if let u = audio {
+            file = try? AVAudioFile(forWriting: u, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: f.sampleRate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000],
+                                    commonFormat: f.commonFormat, interleaved: f.isInterleaved)
+        }
+        let (stream, c) = AsyncStream<AnalyzerInput>.makeStream()
+        input = c
+        let a = SpeechAnalyzer(modules: [e.module], options: .init(priority: .userInitiated, modelRetention: .whileInUse))
+        analyzer = a
+        reader = Task { [weak self] in
+            do { try await e.results { h in self?.onHeard?(h) } } catch { self?.onError?(error) }
+        }
+        try await a.start(inputSequence: stream)
+    }
+
+    func feed(_ b: AVAudioPCMBuffer) {
+        queue.async { [self] in
+            guard let out = convert(b) else { return }
+            // Fill gaps (late start, device switch) with silence so both sides share one clock.
+            let gap = time() - fed - Double(out.frameLength) / format.sampleRate
+            if gap > 0.7, let s = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(min(gap, 30) * format.sampleRate)) {
+                s.frameLength = s.frameCapacity
+                for x in UnsafeMutableAudioBufferListPointer(s.mutableAudioBufferList) { memset(x.mData!, 0, Int(x.mDataByteSize)) }
+                push(s)
+            }
+            push(out)
+        }
+    }
+
+    /// A second of silence, so the last phrase is finished when a side is switched off.
+    func finishPhrase() {
+        queue.async { [self] in
+            guard format != nil, let s = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(1.2 * format.sampleRate)) else { return }
+            s.frameLength = s.frameCapacity
+            for x in UnsafeMutableAudioBufferListPointer(s.mutableAudioBufferList) { memset(x.mData!, 0, Int(x.mDataByteSize)) }
+            push(s); level = 0
+        }
+    }
+
+    private func push(_ b: AVAudioPCMBuffer) {
+        fed += Double(b.frameLength) / format.sampleRate
+        try? file?.write(from: b)
+        input?.yield(AnalyzerInput(buffer: b))
+    }
+
+    private func convert(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        if converter == nil || converter!.inputFormat != b.format {
+            converter = AVAudioConverter(from: b.format, to: format)
+            converter?.primeMethod = .none
+            if b.format.channelCount == 2 { converter?.downmix = true }   // otherwise only the left channel is kept
+        }
+        guard let c = converter, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * format.sampleRate / b.format.sampleRate) + 32) else { return nil }
+        var given = false
+        c.convert(to: out, error: nil) { _, s in
+            if given { s.pointee = .noDataNow; return nil }
+            given = true; s.pointee = .haveData; return b
+        }
+        guard out.frameLength > 0 else { return nil }
+        var m: Float = 0
+        let n = Int(out.frameLength)
+        if let p = out.int16ChannelData?[0] { for i in stride(from: 0, to: n, by: 4) { m = max(m, abs(Float(p[i])) / 32768) } }
+        else if let p = out.floatChannelData?[0] { for i in stride(from: 0, to: n, by: 4) { m = max(m, abs(p[i])) } }
+        level = max(m, level * 0.8); peak = max(peak, m)
+        return out
+    }
+
+    func stop() async {
+        await withCheckedContinuation { k in queue.async { k.resume() } }
+        input?.finish()
+        try? await analyzer?.finalizeAndFinishThroughEndOfInput()
+        await reader?.value
+        queue.sync { file = nil }
+    }
+}
+
+@MainActor final class Translator {
+    private var session: TranslationSession?, quick: TranslationSession?, busy = false
+    private var tail: Task<Void, Never>?
+
+    static func pair(_ a: String, _ b: String) -> (Locale.Language, Locale.Language) { (Locale(identifier: a).language, Locale(identifier: b).language) }
+    static func needed(_ a: String, _ b: String) -> Bool { !b.isEmpty && Locale(identifier: a).language.languageCode != Locale(identifier: b).language.languageCode }
+
+    static func status(_ a: String, _ b: String) async -> String {
+        guard needed(a, b) else { return "off" }
+        let (s, t) = pair(a, b)
+        switch await LanguageAvailability().status(from: s, to: t) {
+        case .installed: return "ready"
+        case .supported: return "download"
+        default: return "unsupported"
+        }
+    }
+
+    init?(_ a: String, _ b: String) async {
+        guard await Translator.status(a, b) == "ready" else { return nil }
+        let (s, t) = Translator.pair(a, b)
+        session = TranslationSession(installedSource: s, target: t)
+        quick = TranslationSession(installedSource: s, target: t)
+    }
+
+    /// Finished phrases, strictly in order.
+    func translate(_ text: String, _ done: @escaping @MainActor (String?) -> Void) {
+        let before = tail
+        tail = Task { @MainActor in
+            await before?.value
+            done(try? await self.session?.translate(text).targetText)
+        }
+    }
+    func drain() async { await tail?.value }
+
+    /// Unfinished phrase: skip if the previous one is still being translated, the next update will catch up.
+    func preview(_ text: String, _ done: @escaping @MainActor (String) -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            if let r = try? await self.quick?.translate(text).targetText { done(r) }
+            self.busy = false
+        }
+    }
+}

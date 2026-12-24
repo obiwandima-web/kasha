@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:">
+<title>Kasha</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+  <linearGradient id="leaf" x2="0" y2="1"><stop offset="0" stop-color="#23713b"/><stop offset="1" stop-color="#174f2a"/></linearGradient>
+  <linearGradient id="hot" x2="0" y2="1"><stop offset="0" stop-color="#f26a10"/><stop offset="1" stop-color="#cd4f06"/></linearGradient>
+  <g id="reel"><circle r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M0-2.5V-6M2.2 1.3L5.2 3M-2.2 1.3L-5.2 3" stroke="currentColor" stroke-width="1.7"/><circle r="1.6" fill="currentColor"/></g>
+</defs></svg>
+
+<main id="deck" class="home">
+  <section class="face">
+    <header class="lid"><b>Kasha</b></header>
+
+    <section class="screen">
+      <div class="scope">
+      <div class="status"><button id="back" type="button" data-t="back"></button><span id="state"></span><i id="lamp"></i><input id="title" autocomplete="off" spellcheck="false" maxlength="90"><time id="clock"></time>
+        <svg id="reels" viewBox="0 0 46 20" aria-hidden="true"><path d="M10 18h26" stroke="currentColor" stroke-width="1.5"/><g transform="translate(10 10)"><use href="#reel" id="reelL"/></g><g transform="translate(36 10)"><use href="#reel" id="reelR"/></g></svg></div>
+      <canvas id="wave" aria-hidden="true"></canvas>
+      </div>
+      <div id="fromRow"><span id="hearLabel"></span><div id="apps" role="group" data-tip="hearTip"></div><label id="other"><span data-t="other"></span><select id="from" data-tip="hearTip"></select></label></div>
+      <div class="tuner" id="langRow"><select id="lang" data-tip="speak"></select><span aria-hidden="true">→</span><select id="target" data-tip="translate"></select></div>
+      <div class="tabs"><div id="tabs" role="tablist"></div><button id="aa" type="button" data-tip="aa" aria-expanded="false">Aa</button><button id="lens" type="button" data-tip="find"><svg viewBox="0 0 16 16"><circle cx="6.8" cy="6.8" r="4.3"/><path d="M10 10l4 4"/></svg></button></div>
+      <div id="pop" hidden>
+        <div class="line"><span data-t="size"></span><span class="grow"></span><button id="less" type="button" data-tip="less">A−</button><output id="fs"></output><button id="more" type="button" data-tip="more">A+</button></div>
+        <label class="line"><input type="checkbox" id="hideOr"><span data-t="hideOr"></span></label>
+        <label class="line"><input type="checkbox" id="read"><span data-t="read"></span></label>
+        <div class="line" id="fromLine"><span data-t="hear"></span><select id="fromLive" data-tip="hearTip"></select></div>
+      </div>
+      <input id="find" type="search" hidden>
+      <div id="alert" role="status" hidden></div>
+
+      <div class="pane" data-pane="shelf"><p id="packNote" class="note"></p><div id="list"></div></div>
+      <div class="pane" data-pane="prep">
+        <label><span data-t="goal"></span><input id="goal" data-ph="goalPh"></label>
+        <label><span data-t="questions"></span><textarea id="questions" rows="4" data-ph="questionsPh"></textarea></label>
+        <p class="note" data-t="prepNote"></p>
+      </div>
+      <div class="pane" data-pane="setup">
+        <label class="line"><input type="checkbox" id="keepAudio"><span data-t="keepAudio"></span></label>
+        <div class="line"><span data-t="uiLang"></span><span class="grow"></span><button id="uiLang" type="button"></button></div>
+        <div class="line"><span data-t="oneTabOf"></span><span class="grow"></span><button id="tabGo" class="link" type="button" data-t="tabGo"></button></div>
+        <div class="line"><span data-t="tour"></span><span class="grow"></span><button id="tourGo" class="link" type="button" data-t="tourGo"></button></div>
+        <p class="note"><span data-t="folder"></span> <span id="folder"></span></p>
+      </div>
+      <div class="pane" data-pane="talk" id="flow"></div>
+      <div class="pane" data-pane="notes" id="notes"><p id="mgoal" hidden></p><div id="checks"></div><div id="noteList"></div></div>
+      <div class="pane" data-pane="side" id="side">
+        <h2 id="sideTitle"></h2>
+        <div class="seg" id="range" role="group"></div>
+        <div id="keys"></div>
+        <div id="ai"></div>
+        <h2 data-t="ask"></h2>
+        <div id="tasks"></div>
+        <textarea id="own" rows="3" data-ph="ownPh" hidden></textarea>
+        <div class="pair now"><button data-to="claude" data-t="toClaude"></button><button data-to="chatgpt" data-t="toChatgpt"></button></div>
+        <p class="note" data-t="askNote"></p>
+        <div class="pair after"><button id="reveal" data-t="reveal"></button><button id="delete" data-t="delete"></button></div>
+      </div>
+      <button id="latest" hidden data-t="latest"></button>
+      <div id="bar"><button id="barTask" type="button" data-tip="barTip"></button><button type="button" data-to="claude">Claude</button><button type="button" data-to="chatgpt">ChatGPT</button><button type="button" id="export" data-tip="export">.md</button></div>
+      <form id="jot"><span aria-hidden="true">›</span><textarea id="jotText" rows="1" data-ph="jotPh"></textarea></form>
+    </section>
+
+    <canvas id="grille" role="timer"></canvas>
+
+    <nav class="cluster">
+      <button id="k1" type="button" class="big"></button>
+      <button id="k2" type="button" class="big"></button>
+      <button id="kPrev" type="button" data-tip="kPrev"><svg viewBox="0 0 32 20"><path d="M15.5 3.5v13L4 10zM28 3.5v13L16.5 10z"/></svg></button>
+      <button id="kNext" type="button" data-tip="kNext"><svg viewBox="0 0 32 20"><path d="M16.5 3.5v13L28 10zM4 3.5v13L15.5 10z"/></svg></button>
+      <button id="kPause" type="button" data-tip="pause"><svg viewBox="0 0 32 20"><path d="M10 3h4.5v14H10zM17.5 3H22v14h-4.5z"/></svg></button>
+    </nav>
+  </section>
+
+  <footer class="lip">
+    <label class="sw"><input type="checkbox" role="switch" id="system"><i></i><span data-t="srcThem"></span></label>
+    <label class="sw"><input type="checkbox" role="switch" id="mic"><i></i><span data-t="srcMe"></span></label>
+    <label class="sw"><input type="checkbox" role="switch" id="showTr"><i></i><span data-t="swTr"></span></label>
+    <label class="sw"><input type="checkbox" role="switch" id="pin"><i></i><span data-t="swPin"></span></label>
+  </footer>
+</main>
+
+<div id="toast" role="status"></div>
+<dialog id="tabHelp" aria-labelledby="tabHead"><h2 id="tabHead" data-t="oneTabOf"></h2><p data-t="tabOnce"></p>
+  <ol><li><span data-t="tab1"></span><button id="tabOpen" type="button" data-t="tab1go"></button></li><li><span data-t="tab2"></span></li><li><span data-t="tab3"></span><button id="tabFolder" type="button" data-t="tab3go"></button></li></ol>
+  <p data-t="tabEach"></p><footer><span data-t="tabWait"></span><button id="tabClose" type="button" class="primary" data-t="close"></button></footer></dialog>
+<dialog id="ask"><p></p><div><button value="no"></button><button value="yes" class="primary"></button></div></dialog>
+<script src="strings.js"></script>
+<script src="demo.js"></script>
+<script src="deck.js"></script>
+<script src="tour.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

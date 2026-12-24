@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Kasha",
+  "version": "1.0",
+  "description": "__MSG_about__",
+  "default_locale": "en",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6mTQLjei9Zsm5TThZc/CHrQRHitktaUAFuPCWqQbjKg+fHuOx+kprdlZyWZZRaXJ8QdVifSUyh4XSu45RXmkSFBtJc+5xu4lBxqCUgpljZ/izl9bh3iJ6i66tkfO/WLdyxwhSPzucNGGPJARJX//bm1yJwo0X4ZgaRfp20P001PWDMNDhWvW+lulx2GWsczgKjAbNXQK9aD00R1F8jLQRd+CeBJpJCXqgllUXS8Tdzz/DGruLFd5RQY+IzlRZAwObbQ2H4yqM9tQAbIiLpsDY9ucYvMaaJ2GjfUEY21ghEDGmjTSGaYNSp2f4oTeIlRqxgyA2oziUzBkjSfVEuwEVQIDAQAB",
+  "permissions": ["activeTab", "tabCapture", "offscreen"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "worker.js" },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": { "default_title": "__MSG_start__", "default_icon": { "16": "icons/16.png", "32": "icons/32.png" } }
+}
