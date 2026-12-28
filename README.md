@@ -80,15 +80,21 @@ You need:
 - Apple's free Command Line Tools: `xcode-select --install`.
 
 ```bash
-git clone https://github.com/obiwandima-web/kasha.git
+git clone https://github.com/obiwandima-web/kasha.git kasha-app
 ```
 ```bash
-./kasha/scripts/install.sh
+./kasha-app/scripts/install.sh
 ```
 
 The script builds the app in about two minutes, puts it into Applications, adds a shortcut to the Desktop and opens it. On the first recording macOS asks for access to the microphone and to system audio, and downloads the languages you picked. After that Kasha works offline.
 
-To update, quit Kasha, run `git pull` in the folder and run the script again.
+To update, quit Kasha and run:
+
+```bash
+cd ~/kasha-app && git pull && ./scripts/install.sh
+```
+
+The folder is called `kasha-app` on purpose: Kasha keeps your recordings in `~/Kasha`, and to a Mac `kasha` and `Kasha` are the same folder. If you installed an earlier version into `~/kasha`, your recordings are in there too, so do not delete it.
 
 <details>
 <summary>Why the build creates a certificate</summary>
