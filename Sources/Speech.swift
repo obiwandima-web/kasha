@@ -57,11 +57,11 @@ enum Engine {
         }
     }
 
-    static func install(_ lang: String, _ progress: @escaping (Double) -> Void) async throws {
+    static func install(_ lang: String, keep: String = "", _ progress: @escaping (Double) -> Void) async throws {
         let e = try await make(lang, live: true)
         // An app may hold only a few languages at once: let go of the oldest one.
         let held = await AssetInventory.reservedLocales
-        if held.count >= AssetInventory.maximumReservedLocales, let old = held.first { _ = await AssetInventory.release(reservedLocale: old) }
+        if held.count >= AssetInventory.maximumReservedLocales, let old = held.first(where: { $0.language.languageCode != Locale(identifier: keep).language.languageCode }) { _ = await AssetInventory.release(reservedLocale: old) }
         guard let r = try await AssetInventory.assetInstallationRequest(supporting: [e.module]) else { return }
         let o = r.progress.observe(\.fractionCompleted) { p, _ in progress(p.fractionCompleted) }
         defer { o.invalidate() }
@@ -81,36 +81,89 @@ enum Engine {
     }
 }
 
+/// One recogniser for one language. A side gets a new one when the language changes in the middle of a meeting.
+final class Ear {
+    let lang: String
+    private let analyzer: SpeechAnalyzer, input: AsyncStream<AnalyzerInput>.Continuation, format: AVAudioFormat, shift = Shift()
+    private var reader: Task<Void, Never>?, converter: AVAudioConverter?, fed = false
+
+    /// The recogniser counts time from the first sound it gets; the meeting may be well under way by then.
+    final class Shift: @unchecked Sendable {
+        private let lock = NSLock(); private var v = 0.0
+        var by: Double { get { lock.withLock { v } } set { lock.withLock { v = newValue } } }
+    }
+
+    init(_ lang: String, onHeard: @escaping (Heard) -> Void, onError: @escaping (Error) -> Void) async throws {
+        let e = try await Engine.make(lang, live: true)
+        guard let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [e.module]) else { throw KashaError(code: "language") }
+        self.lang = lang; format = f
+        let (stream, c) = AsyncStream<AnalyzerInput>.makeStream()
+        input = c
+        analyzer = SpeechAnalyzer(modules: [e.module], options: .init(priority: .userInitiated, modelRetention: .whileInUse))
+        reader = Task { [shift] in
+            do { try await e.results { h in onHeard(Heard(text: h.text, start: h.start + shift.by, length: h.length, final: h.final)) } } catch { onError(error) }
+        }
+        try await analyzer.start(inputSequence: stream)
+    }
+
+    var sound: AVAudioFormat { format }
+    func begin(at t: Double) { shift.by = t }
+    func hear(_ b: AVAudioPCMBuffer) {
+        fed = true
+        guard b.format != format else { input.yield(AnalyzerInput(buffer: b)); return }
+        if converter?.inputFormat != b.format { converter = AVAudioConverter(from: b.format, to: format); converter?.primeMethod = .none }
+        guard let c = converter, let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * format.sampleRate / b.format.sampleRate) + 32) else { return }
+        var given = false
+        c.convert(to: out, error: nil) { _, s in if given { s.pointee = .noDataNow; return nil }; given = true; s.pointee = .haveData; return b }
+        if out.frameLength > 0 { input.yield(AnalyzerInput(buffer: out)) }
+    }
+    /// Writes down what is still in flight, then lets the recogniser go.
+    func finish() async {
+        input.finish()
+        // A recogniser that has not heard a single sound never closes its results, so it is let go at once. The same way out guards against any other stall.
+        let r = reader, wait = fed ? 8.0 : 0
+        let limit = Task { [analyzer] in try await Task.sleep(for: .seconds(wait)); await analyzer.cancelAndFinishNow(); r?.cancel() }
+        if fed { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
+        await r?.value; limit.cancel()
+    }
+}
+
 /// One side of the conversation: converts, stores and recognises its audio.
 final class Channel {
     let who: String
-    var onHeard: ((Heard) -> Void)?
+    var onHeard: ((Heard, String) -> Void)?
     var onError: ((Error) -> Void)?
-    private(set) var level: Float = 0, peak: Float = 0
+    private(set) var level: Float = 0, peak: Float = 0, lang = ""
     private let time: () -> Double
     private let queue: DispatchQueue
-    private var analyzer: SpeechAnalyzer?, input: AsyncStream<AnalyzerInput>.Continuation?
-    private var format: AVAudioFormat!, converter: AVAudioConverter?, file: AVAudioFile?, fed = 0.0, reader: Task<Void, Never>?
+    private var ear: Ear?, closed = false
+    private var format: AVAudioFormat!, converter: AVAudioConverter?, file: AVAudioFile?, fed = 0.0
 
     init(_ who: String, time: @escaping () -> Double) { self.who = who; self.time = time; queue = DispatchQueue(label: "kasha." + who) }
 
-    func start(lang: String, audio: URL?) async throws {
-        let e = try await Engine.make(lang, live: true)
-        guard let f = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [e.module]) else { throw KashaError(code: "language") }
-        format = f
+    private func listen(_ l: String) async throws -> Ear {
+        try await Ear(l, onHeard: { [weak self] h in self?.onHeard?(h, l) }, onError: { [weak self] e in self?.onError?(e) })
+    }
+
+    func start(lang l: String, audio: URL?) async throws {
+        let e = try await listen(l), f = e.sound
+        format = f; lang = l
         // ADTS stays playable if the app is killed mid-meeting; an m4a would not.
         if let u = audio {
             file = try? AVAudioFile(forWriting: u, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: f.sampleRate, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000],
                                     commonFormat: f.commonFormat, interleaved: f.isInterleaved)
         }
-        let (stream, c) = AsyncStream<AnalyzerInput>.makeStream()
-        input = c
-        let a = SpeechAnalyzer(modules: [e.module], options: .init(priority: .userInitiated, modelRetention: .whileInUse))
-        analyzer = a
-        reader = Task { [weak self] in
-            do { try await e.results { h in self?.onHeard?(h) } } catch { self?.onError?(error) }
-        }
-        try await a.start(inputSequence: stream)
+        ear = e
+    }
+
+    /// Another language from this moment on. The new recogniser is ready before the old one lets go, so no sound falls between them.
+    func retune(_ l: String) async throws {
+        let next = try await listen(l)
+        let old: Ear? = await withCheckedContinuation { k in queue.async { [self] in
+            guard !closed else { k.resume(returning: next); return }
+            next.begin(at: fed); let was = ear; ear = next; lang = l; k.resume(returning: was)
+        } }
+        await old?.finish()
     }
 
     func feed(_ b: AVAudioPCMBuffer) {
@@ -140,7 +193,7 @@ final class Channel {
     private func push(_ b: AVAudioPCMBuffer) {
         fed += Double(b.frameLength) / format.sampleRate
         try? file?.write(from: b)
-        input?.yield(AnalyzerInput(buffer: b))
+        ear?.hear(b)
     }
 
     private func convert(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -165,10 +218,8 @@ final class Channel {
     }
 
     func stop() async {
-        await withCheckedContinuation { k in queue.async { k.resume() } }
-        input?.finish()
-        try? await analyzer?.finalizeAndFinishThroughEndOfInput()
-        await reader?.value
+        let last: Ear? = await withCheckedContinuation { k in queue.async { [self] in closed = true; let e = ear; ear = nil; k.resume(returning: e) } }
+        await last?.finish()
         queue.sync { file = nil }
     }
 }
@@ -180,10 +231,19 @@ final class Channel {
     static func pair(_ a: String, _ b: String) -> (Locale.Language, Locale.Language) { (Locale(identifier: a).language, Locale(identifier: b).language) }
     static func needed(_ a: String, _ b: String) -> Bool { !b.isEmpty && Locale(identifier: a).language.languageCode != Locale(identifier: b).language.languageCode }
 
+    /// macOS keeps British or Australian English apart from English, so a missing regional pair falls back to the plain language when that one is here.
+    private static func find(_ a: String, _ b: String) async -> (Locale.Language, Locale.Language, LanguageAvailability.Status) {
+        let (s, t) = pair(a, b), here = await LanguageAvailability().status(from: s, to: t)
+        if here != .installed, let c = s.languageCode {
+            let plain = Locale.Language(languageCode: c)
+            if await LanguageAvailability().status(from: plain, to: t) == .installed { return (plain, t, .installed) }
+        }
+        return (s, t, here)
+    }
+
     static func status(_ a: String, _ b: String) async -> String {
         guard needed(a, b) else { return "off" }
-        let (s, t) = pair(a, b)
-        switch await LanguageAvailability().status(from: s, to: t) {
+        switch await find(a, b).2 {
         case .installed: return "ready"
         case .supported: return "download"
         default: return "unsupported"
@@ -191,8 +251,9 @@ final class Channel {
     }
 
     init?(_ a: String, _ b: String) async {
-        guard await Translator.status(a, b) == "ready" else { return nil }
-        let (s, t) = Translator.pair(a, b)
+        guard Translator.needed(a, b) else { return nil }
+        let (s, t, state) = await Translator.find(a, b)
+        guard state == .installed else { return nil }
         session = TranslationSession(installedSource: s, target: t)
         quick = TranslationSession(installedSource: s, target: t)
     }

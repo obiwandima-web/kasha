@@ -23,6 +23,11 @@ MainActor.assumeIsolated {
                     try await Task.sleep(for: .seconds(total / 3)); try await r.setSource("them", false); print("them off", r.meeting!.duration)
                     try await Task.sleep(for: .seconds(total / 3)); try await r.setSource("them", true); print("them on", r.meeting!.duration)
                     try await Task.sleep(for: .seconds(total / 3))
+                } else if let k = args.firstIndex(of: "--tune"), args.count > k + 1 {   // another language for the second half, then back
+                    try await Engine.install(args[k + 1], keep: m.lang) { _ in }
+                    try await Task.sleep(for: .seconds(total / 2)); var t = Date(); try await r.tune(args[k + 1], m.target); print(String(format: "tuned at %.1f, took %.1fs", r.meeting!.duration, Date().timeIntervalSince(t)))
+                    try await Task.sleep(for: .seconds(total / 2)); t = Date(); try await r.tune(m.lang, m.target); print(String(format: "back at %.1f, took %.1fs", r.meeting!.duration, Date().timeIntervalSince(t)))
+                    try await Task.sleep(for: .seconds(total / 2))
                 } else { try await Task.sleep(for: .seconds(total)) }
                 let t1 = Date(), out = await r.stop()!
                 print(String(format: "first words %.1fs, first translation %.1fs, stop took %.1fs", firstPartial ?? -1, firstTr ?? -1, Date().timeIntervalSince(t1)))

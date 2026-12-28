@@ -1,5 +1,5 @@
 /* Browser demo: a made-up call, so the page can be tried without the app. Never used inside the app. */
-const demo = { s: { ui: (navigator.language || '').startsWith('ru') ? 'ru' : 'en', lang: 'en-US', target: 'ru', mic: true, system: true, keepAudio: true, showTr: true, pin: false, fs: 16, read: false, hideOr: false, consentSeen: true, from: '', tourSeen: !location.search.includes('tour') }, all: [], m: null, t: 0, i: 0, on: true };
+const demo = { s: { ui: (navigator.language || '').startsWith('ru') ? 'ru' : 'en', lang: 'en-US', target: 'ru', mic: true, system: true, keepAudio: true, showTr: true, pin: false, fs: 16, read: false, hideOr: false, consentSeen: true, from: '', recent: '', tourSeen: !location.search.includes('tour') }, all: [], m: null, t: 0, i: 0, on: true };
 const LINES = [
   ['them', 'Hi, thanks for making time today.', 'Привет, спасибо, что нашли время сегодня.'],
   ['me', 'Of course, happy to finally talk.', 'Конечно, рад наконец поговорить.'],
@@ -34,11 +34,12 @@ async function demoCall(cmd, a) {
         if (n <= w.length) { ev('partial', { who: l[0], text: w.slice(0, n).join(' '), t: d.t }); ev('partialTr', { who: l[0], text: wr.slice(0, Math.ceil(n / w.length * wr.length)).join(' ') }); }
         else { const s = { id: ++d.i, who: l[0], t: d.t - n * .36, d: n * .36, text: l[1] }; d.m.segments.push(s); ev('segment', copy(s)); setTimeout(() => { s.tr = l[2]; ev('translated', { id: s.id, tr: l[2] }); }, 120); k = -3; }
       }, 120); return copy(d.m);
+    case 'tune': window.demoTune = a; return new Promise(r => setTimeout(r, 300));
     case 'pause': d.on = !a.on; ev('paused', { on: a.on }); return;
     case 'stop': clearInterval(d.timer); d.m.duration = d.t; d.m.status = 'done'; d.all.unshift(d.m); return copy(d.m);
     case 'save': Object.assign([d.m, ...d.all].find(m => m?.id === a.id), copy(a.edit)); return;
     case 'delete': d.all = d.all.filter(m => m.id !== a.id); return;
-    case 'send': window.demoSent = a; return 'all';
+    case 'send': window.demoSent = a; return 'file';
     case 'import': throw 'file';
     default: return null;
   }

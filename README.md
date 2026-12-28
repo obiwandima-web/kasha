@@ -15,6 +15,8 @@ Kasha listens to your call, writes down both sides, translates while people are 
 
 **Read along in your language.** The translation appears in large type while the sentence is still being said, with the original below it.
 
+**Switch languages mid-call.** Change what is spoken or what you read without stopping the recording. ⌘L jumps back to the previous language.
+
 **See who is talking.** Your microphone and the call are recorded separately, so every phrase is marked "Me" or "Others". No bot joins the call.
 
 **Listen only where you point it.** Choose Zoom, Teams, Chrome or another app, and nothing else your Mac plays gets recorded. One press switches to a different app, even in the middle of a recording.
@@ -37,11 +39,11 @@ Kasha listens to your call, writes down both sides, translates while people are 
 <tr>
 <td valign="top">Write down your goal and the questions you must not forget. They stay next to your notes during the call.</td>
 <td valign="top">Got distracted? Helper lists the questions, agreements and dates from the last five minutes.</td>
-<td valign="top">One button opens a new chat in Claude or ChatGPT with your request, notes and transcript filled in.</td>
+<td valign="top">One button opens a new chat in Claude or ChatGPT with your request typed in and the meeting attached as a file.</td>
 </tr>
 </table>
 
-Helper picks phrases by keywords, not with AI, so it is instant and works offline. For a real summary, use Claude or ChatGPT with the subscription you already have. A very long transcript is copied for you to paste with ⌘V.
+Helper picks phrases by keywords, not with AI, so it is instant and works offline. For a real summary, use Claude or ChatGPT with the subscription you already have. This needs their Mac apps; in Claude the file opens as a new Cowork task. Without the apps Kasha opens the website and copies the text for you to paste with ⌘V.
 
 ## Made for reading
 
@@ -139,7 +141,7 @@ Copy `skill/kasha-meetings` into `~/.claude/skills/`, then ask Claude Code thing
 - "Others" is one voice: Kasha does not tell several people on their side apart.
 - Without headphones the microphone also hears the call. Kasha removes the repeats, but headphones are more reliable.
 - With "Mac" selected, everything the Mac plays gets recorded, so pause your music.
-- One language per meeting.
+- One spoken language at a time. Kasha does not detect a change by itself: pick the new language or press ⌘L. A word said at that very moment can get lost.
 - Summaries inside the app need Apple Intelligence turned on.
 
 If something does not work, please [open an issue](https://github.com/obiwandima-web/kasha/issues) and name your macOS version and the call app.

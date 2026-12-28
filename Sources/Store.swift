@@ -1,6 +1,6 @@
 import Foundation
 
-struct Segment: Codable { var id: Int; var who: String; var t: Double; var d: Double; var text: String; var tr: String? }
+struct Segment: Codable { var id: Int; var who: String; var t: Double; var d: Double; var text: String; var tr: String?; var lang: String? = nil }   // lang only where it differs from the meeting's
 struct Note: Codable { var id: String; var t: Double?; var text: String; var star: Bool? }
 struct Question: Codable { var text: String; var done: Bool }
 
@@ -18,6 +18,9 @@ struct Meeting: Codable {
     var segments: [Segment] = []
     var audio: [String] = []             // file names inside the meeting folder
     var importedFrom: String? = nil      // absolute path when the meeting was made from an audio file
+
+    /// Languages in the order they were spoken.
+    var langs: [String] { segments.reduce(into: [lang]) { l, s in if let x = s.lang, !l.contains(x) { l.append(x) } } }
 }
 
 func clock(_ t: Double) -> String {
@@ -80,7 +83,7 @@ enum Store {
         let ru = Settings.shared.ui == "ru"
         func l(_ r: String, _ e: String) -> String { ru ? r : e }
         let f = DateFormatter(); f.locale = Locale(identifier: ru ? "ru_RU" : "en_GB"); f.dateStyle = .long; f.timeStyle = .short
-        var o = "# \(m.title.isEmpty ? l("Встреча", "Meeting") : m.title)\n\n\(f.string(from: Date(timeIntervalSince1970: m.started))) · \(clock(m.duration)) · \(m.lang)\n"
+        var o = "# \(m.title.isEmpty ? l("Встреча", "Meeting") : m.title)\n\n\(f.string(from: Date(timeIntervalSince1970: m.started))) · \(clock(m.duration)) · \(m.langs.joined(separator: ", "))\n"
         if !m.goal.isEmpty { o += "\n**\(l("Цель", "Goal")):** \(m.goal)\n" }
         if !m.questions.isEmpty {
             o += "\n## \(l("Вопросы к встрече", "Questions to cover"))\n\n" + m.questions.map { "- [\($0.done ? "x" : " ")] \($0.text)" }.joined(separator: "\n") + "\n"
@@ -119,10 +122,11 @@ final class Settings {
     var read: Bool { d.bool(forKey: "read") }
     var hideOr: Bool { d.bool(forKey: "hideOr") }
     var from: String { d.string(forKey: "from") ?? "" }
+    var recent: String { d.string(forKey: "recent") ?? "" }   // meeting languages, the latest first
     var tourSeen: Bool { d.bool(forKey: "tourSeen") }
     var consentSeen: Bool { d.bool(forKey: "consentSeen") }
     var json: [String: Any] {
-        ["ui": ui, "lang": lang, "target": target, "mic": mic, "system": system, "keepAudio": keepAudio, "showTr": showTr, "pin": pin, "fs": fs, "read": read, "hideOr": hideOr, "consentSeen": consentSeen, "from": from, "tourSeen": tourSeen]
+        ["ui": ui, "lang": lang, "target": target, "mic": mic, "system": system, "keepAudio": keepAudio, "showTr": showTr, "pin": pin, "fs": fs, "read": read, "hideOr": hideOr, "consentSeen": consentSeen, "from": from, "recent": recent, "tourSeen": tourSeen]
     }
     func set(_ v: [String: Any]) { for (k, x) in v where json[k] != nil { d.set(x, forKey: k) } }
 }

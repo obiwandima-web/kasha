@@ -13,6 +13,7 @@ try {
   const l = await call('list', { q: '' }); ok('list', l.length === 1, l.length);
   const word = l[0].first.split(/\s+/).find(x => x.length > 4).replace(/\W/g, '');
   ok('search hit', (await call('list', { q: word })).length === 1, word); ok('search miss', (await call('list', { q: 'zzqq' })).length === 0);
+  ok('languages: the one in use comes first', $('lang').options[0].value === S.lang && $('lang').options.length === langs.length, [...$('lang').options].slice(0, 3).map(o => o.value));
   enter(await call('open', { id: l[0].id }), false); await w(300);
   ok('open', mode === 'review' && document.querySelectorAll('.say').length > 0, document.querySelectorAll('.say').length);
   addNote('native note', 3); $('title').value = 'Renamed'; $('title').oninput({ target: $('title') }); await w(700);

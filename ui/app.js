@@ -30,11 +30,21 @@ function words() {
   document.querySelectorAll('[data-ph]').forEach(e => { e.placeholder = t(e.dataset.ph); e.setAttribute('aria-label', t(e.dataset.ph)); });
   document.querySelectorAll('[data-tip]').forEach(e => { e.title = t(e.dataset.tip); e.setAttribute('aria-label', e.title); });
   $('uiLang').textContent = S.ui === 'ru' ? 'English' : 'Русский';
-  const opts = langs.map(l => [l.id, langName(l.id)]).sort((a, b) => a[1].localeCompare(b[1], S.ui));
-  $('lang').replaceChildren(...opts.map(([v, n]) => new Option(n, v))); $('lang').value = S.lang;
+  fillLangs();
   const base = [...new Set(langs.map(l => l.id.split('-')[0]).filter(x => x !== 'yue'))].map(v => [v, langName(v)]).sort((a, b) => a[1].localeCompare(b[1], S.ui));
   $('target').replaceChildren(new Option(t('noTranslate'), ''), ...base.map(([v, n]) => new Option(n, v))); $('target').value = S.target;
   fillApps(); draw();
+}
+/* The languages used lately come first: in the middle of a call nobody wants to search a long list. */
+const localeOf = b => langs.find(l => l.id === b + '-' + b.toUpperCase()) || langs.find(l => l.id.split('-')[0] === b);
+const recent = () => {
+  const used = [...new Set([S.lang, ...S.recent.split(',')])].filter(x => langs.some(l => l.id === x)), has = b => used.some(x => x.split('-')[0] === b);
+  for (const b of [S.target, S.ui]) if (b && !has(b) && localeOf(b)) used.push(localeOf(b).id);   // the languages the person reads are likely to be spoken too
+  return used.slice(0, 4);
+};
+function fillLangs() {
+  const near = recent(), group = (k, ids) => { const g = el('optgroup'); g.label = t(k); g.append(...ids.map(v => new Option(langName(v), v))); return g; };
+  $('lang').replaceChildren(group('langNear', near), group('langAll', langs.map(l => l.id).filter(x => !near.includes(x)).sort((a, b) => langName(a).localeCompare(langName(b), S.ui)))); $('lang').value = S.lang;
 }
 async function set(values) { S = await call('settings', { values }); }
 async function packs() {
@@ -114,6 +124,7 @@ function draw() {
   $('fromLine').hidden = !live() || !S.read; show = !S.showTr && M?.id !== 'tour' ? 'orOnly' : S.hideOr ? 'trOnly' : 'both'; document.documentElement.style.setProperty('--fs', S.fs + 'px');
   $('hideOr').checked = S.hideOr; $('read').checked = S.read; $('fs').textContent = S.fs; $('less').disabled = S.fs <= SIZES[0]; $('more').disabled = S.fs >= SIZES.at(-1); $('clock').textContent = clock(now); $('barTask').textContent = t(task) + ' →';
   $('system').checked = S.system; $('mic').checked = S.mic; $('showTr').checked = S.showTr; $('pin').checked = S.pin; $('keepAudio').checked = S.keepAudio;
+  const row = live() && S.read ? $('pop') : $('fromRow').parentElement; if ($('langRow').parentElement !== row) row === $('pop') ? row.append($('langRow')) : $('fromRow').after($('langRow'));   // reading mode keeps it under Aa
   if (document.activeElement !== $('title')) $('title').value = M ? M.title : draft;
   $('title').placeholder = t(M ? 'untitled' : 'titlePh');
   $('state').textContent = t(live() ? paused ? 'onPause' : 'stRec' : mode === 'home' ? 'ready' : 'stPlay'); $('state').hidden = mode === 'review';
@@ -182,8 +193,23 @@ async function load() {
   } catch (x) { fail(x); }
   working('');
 }
-$('lang').onchange = async e => { await set({ lang: e.target.value }); packs(); };
-$('target').onchange = async e => { await set({ target: e.target.value, showTr: !!e.target.value }); draw(); packs(); };
+/* Languages can be changed before a recording and in the middle of it. Until the new one is ready, Kasha goes on in the old one. */
+let tuning = false;
+async function tune(v) {
+  const was = { lang: S.lang, target: S.target, showTr: S.showTr, recent: S.recent }, lock = on => { tuning = on; $('lang').disabled = $('target').disabled = on; };
+  if (tuning) return;
+  await set({ ...v, ...(v.lang && { recent: [...new Set([v.lang, S.lang, ...S.recent.split(',').filter(Boolean)])].slice(0, 3).join(',') }) });
+  const show = () => { fillLangs(); $('target').value = S.target; draw(); };
+  if (!live()) { show(); return packs(); }
+  const target = S.showTr ? S.target : ''; lock(true); toast(t('tuning'), 60000);
+  try {
+    try { await call('prepare', { lang: S.lang, target }); } catch (x) { if (String(x?.message ?? x) !== 'translation-pack') throw x; fail(x); }
+    if (live()) { await call('tune', { lang: S.lang, target }); if (M) Object.assign(M, { spoken: S.lang, into: target }); if (live()) toast(v.lang ? t('tuned', { l: langName(S.lang) }) : target && target !== S.lang.split('-')[0] ? t('tunedTo', { l: langName(target) }) : t('tunedOff')); }
+  } catch (x) { await set(was); fail(x); }
+  lock(false); show();
+}
+$('lang').onchange = e => { const lang = e.target.value; e.target.blur(); tune({ lang }); };
+$('target').onchange = e => { const target = e.target.value; e.target.blur(); tune({ target, showTr: !!target }); };
 $('keepAudio').onchange = e => set({ keepAudio: e.target.checked });
 $('uiLang').onclick = async () => { await set({ ui: S.ui === 'ru' ? 'en' : 'ru' }); words(); shelf(); packs(); };
 async function view(v) { await set(v); draw(); if (live() && follow) $('flow').scrollTop = 1e9; }
@@ -203,7 +229,7 @@ for (const [id, who] of [['system', 'them'], ['mic', 'me']]) $(id).onchange = as
 };
 $('showTr').onchange = async e => {
   const on = e.target.checked; await set({ showTr: on, ...(on && !S.target && { target: S.ui }) }); $('target').value = S.target;
-  if (on && live() && !M.target) toast(t('trNext')); draw(); if (!M) packs();
+  if (on && live() && (M.into ?? M.target) !== S.target) return tune({ target: S.target }); draw(); if (!M) packs();
 };
 $('pin').onchange = async e => { await set({ pin: e.target.checked }); call('pin', { on: S.pin }); };
 
@@ -253,7 +279,7 @@ function mark(p, text) {
 function fill(box, s) {
   const out = [], tr = s.tr && show !== 'orOnly';
   if (tr) { const p = el('p', 'tr'); mark(p, s.tr); out.push(p); }
-  if (!tr || show === 'both') { const p = el('p', 'or'); mark(p, s.text); p.lang = M.lang; out.push(p); }
+  if (!tr || show === 'both') { const p = el('p', 'or'); mark(p, s.text); p.lang = s.lang || M.lang; out.push(p); }
   box.replaceChildren(...out);
 }
 const heads = (s, prev) => !prev || prev.who !== s.who || s.t - headAt > 45;
@@ -271,7 +297,7 @@ function drawFlow() {
     const h = heads(s, prev); if (h) headAt = s.t; out.push(row(s, h)); prev = s;
   }
   if (!q) notes.forEach(put);
-  if (!live() && !q) out.unshift(el('p', 'note', new Date(M.started * 1000).toLocaleString(S.ui, { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ', ' + clock(now) + ', ' + langName(M.lang)));
+  if (!live() && !q) out.unshift(el('p', 'note', new Date(M.started * 1000).toLocaleString(S.ui, { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ', ' + clock(now) + ', ' + [...new Set([M.lang, ...M.segments.map(s => s.lang).filter(Boolean)])].map(langName).join(', ')));
   if (!M.segments.length || q && !out.length) out.push(el('p', 'note', t(q ? 'nothing' : live() ? 'listening' : 'noText')));
   f.replaceChildren(...out); drawPartial(); f.scrollTop = follow && live() ? f.scrollHeight : top;
 }
@@ -318,10 +344,10 @@ async function summarise() {
   delete a.dataset.busy; a.dataset.done = 1; setTimeout(() => delete a.dataset.done, live() ? 60000 : 1e9);
 }
 document.querySelectorAll('[data-to]').forEach(b => b.onclick = async () => {
-  const prompt = task === 'tOwn' ? $('own').value.trim() : t('p' + task.slice(1));
-  if (!prompt) { if (tab !== 'side') pick('side'); return $('own').focus(); }
-const a = b.dataset.to === 'claude' ? 'Claude' : 'ChatGPT'; toast(t('opening', { a }), 7000);
-  try { const how = await call('send', { id: M.id, to: b.dataset.to, prompt, since: live() && range === 'last5' ? since() : 0 }); toast(t({ all: 'sentAll', long: 'sentLong' }[how] || 'copied', { a }), 9000); } catch (e) { fail(e); }
+  const ask = task === 'tOwn' ? $('own').value.trim() : t('p' + task.slice(1)), prompt = ask + ' ' + t('inFile');
+  if (!ask) { if (tab !== 'side') pick('side'); return $('own').focus(); }
+  const a = b.dataset.to === 'claude' ? 'Claude' : 'ChatGPT'; toast(t('opening', { a }), 7000);
+  try { const how = await call('send', { id: M.id, to: b.dataset.to, prompt, since: live() && range === 'last5' ? since() : 0 }); toast(t(how === 'file' ? 'sentFile' : 'copied', { a, app: a }), 9000); } catch (e) { fail(e); }
 });
 $('export').onclick = async () => { try { if (await call('export', { id: M.id, translation: show !== 'orOnly' })) toast(t('exported')); } catch (e) { fail(e); } };
 $('reveal').onclick = () => call('reveal', { id: M.id });
@@ -365,7 +391,7 @@ const on = {
   silent() { if (S.from === TAB) alertBar(t('silentTab'), 'Chrome', () => hear(chromium()?.id || '')); else if (S.from) alertBar(t('silentApp', { a: appName(S.from) }), t('wholeMac'), () => hear('')); else alertBar(t('silent'), t('openPrivacy'), () => call('privacy', { kind: 'system' })); },
   idle(p) { alertBar(t('idle', { m: p.minutes }), t('kStop'), stop); },
   async autostopped() { const id = M?.id; partial.me = partial.them = starred = null; if (id) enter(await call('open', { id }), false); toast(t('autostopped'), 15000); },
-  installing(p) { working(t('installing', { p: Math.round(p.p * 100) })); },
+  installing(p) { if (live()) return toast(t('installing', { p: Math.round(p.p * 100) }), 60000); working(t('installing', { p: Math.round(p.p * 100) })); },
   importing(p) { working(t('importing', { p: Math.round(p.p * 100) })); $('deck').classList.add('turning'); deck.spin(3); },
   playing(p) {
     if (!M || live()) return;
@@ -381,7 +407,7 @@ window.kashaEvent = (name, p) => on[name]?.(p);
 function shortcut(k) {
   if ($('ask').open || tour.on) return;
   if (k === 'tour') { if (!live() && !busy) tour.start(); return; }
-  if (k === 'star') star(); else if (k === 'record') live() ? stop() : record(); else if (k === 'pause') { if (!$('kPause').disabled) $('kPause').click(); }
+  if (k === 'star') star(); else if (k === 'lang') { const x = recent().find(l => l !== S.lang); if (x && !busy && mode !== 'review') tune({ lang: x }); } else if (k === 'record') live() ? stop() : record(); else if (k === 'pause') { if (!$('kPause').disabled) $('kPause').click(); }
   else if (k === 'find') { if (!$('lens').hidden) { $('find').hidden = false; $('find').focus(); } } else if (k === 'bigger') resize(1); else if (k === 'smaller') resize(-1); else if (k === 'normal') resize(0);
   else if (k === 'read') view({ read: !S.read }); else if (k === 'pin') $('pin').click(); else pick(TABS[mode][k - 1]);
 }
@@ -391,7 +417,7 @@ document.addEventListener('keydown', e => {
   if (tour.on) return;
   if (e.key === 'Escape') { popup(false); if (!$('find').hidden && !$('ask').open) $('lens').click(); return; }
   if (e.key === ' ' && mode === 'review' && !e.target.closest('input,textarea,button,select,[contenteditable]')) { e.preventDefault(); if (playing !== false) call('stopPlay'); else if (!$('k2').disabled) play(pos); return; }
-  const k = !native && e.metaKey && { d: 'star', в: 'star', f: 'find', а: 'find', '=': 'bigger', '+': 'bigger', '-': 'smaller', 0: 'normal', e: 'read', у: 'read', 1: 1, 2: 2, 3: 3 }[e.key]; if (k) { e.preventDefault(); shortcut(k); }
+  const k = !native && e.metaKey && { d: 'star', в: 'star', l: 'lang', д: 'lang', f: 'find', а: 'find', '=': 'bigger', '+': 'bigger', '-': 'smaller', 0: 'normal', e: 'read', у: 'read', 1: 1, 2: 2, 3: 3 }[e.key]; if (k) { e.preventDefault(); shortcut(k); }
 });
 
 (async () => {

@@ -10,7 +10,10 @@ import AppKit
     /// Whose sound "them" is: a bundle id, "" for the whole Mac, or TabAudio.id for one Chrome tab.
     private(set) var app = ""
     private var keep = false, files: (them: String?, me: String?)?, opened: [String: Double] = [:]
-    private var translator: Translator?, ticker: Timer?, dirty = false, lastSave = 0.0
+    /// Spoken now and translated into. Both can change during the meeting; phrases already on their way keep the language they were heard in.
+    private(set) var lang = "", target = ""
+    private var translators: [String: Translator] = [:], tuning = false
+    private var ticker: Timer?, dirty = false, lastSave = 0.0
     private var retryAt = 0.0, retries = 0
     private var base = 0.0, resumed: Double?, nextId = 1, lastSpeech = 0.0, idleWarned = false, silentWarned = false, activity: NSObjectProtocol?
     private var partial: [String: Heard] = [:]
@@ -32,7 +35,8 @@ import AppKit
         var m = draft
         meeting = m
         do {
-            translator = Translator.needed(m.lang, m.target) ? await Translator(m.lang, m.target) : nil
+            lang = m.lang; target = m.target; translators = [:]
+            await addTranslator(m.lang, m.target)
             var sides: [String] = []
             switch source {
             case .live(let useMic, let useSystem):
@@ -51,7 +55,7 @@ import AppKit
             try Store.save(m)
             keep = keepAudio; opened = [:]
             if case .files(let t, let me) = source { files = (t, me) } else { files = nil }
-            for s in sides { try await addChannel(s, m) }
+            for s in sides { try await addChannel(s) }
             meeting = m; base = 0; nextId = 1; lastSpeech = 0; idleWarned = false; silentWarned = false; partial = [:]; retryAt = 8; retries = 0
             for s in sides { try open(s) }
         } catch {
@@ -66,13 +70,41 @@ import AppKit
         ticker = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { _ in Task { @MainActor [weak self] in self?.tick() } }
     }
 
-    private func addChannel(_ s: String, _ m: Meeting) async throws {
+    private func addTranslator(_ l: String, _ t: String) async {
+        if translators[l + ">" + t] == nil, Translator.needed(l, t), let x = await Translator(l, t) { translators[l + ">" + t] = x }
+    }
+
+    /// Another meeting language or translation from now on, without stopping the recording.
+    func tune(_ l: String, _ t: String) async throws {
+        guard meeting != nil, !stopping else { return }
+        guard !tuning else { throw KashaError(code: "tuning") }
+        tuning = true; defer { tuning = false }
+        let was = lang
+        await addTranslator(l, t)
+        lang = l
+        do {
+            // A side switched on meanwhile starts in the language set above, so look again until all agree.
+            while !stopping, let c = channels.first(where: { $0.lang != l }) { try await c.retune(l) }
+        } catch {
+            lang = was
+            for c in channels where c.lang != was { try? await c.retune(was) }
+            throw error
+        }
+        guard meeting != nil else { return }
+        target = t
+        if meeting!.segments.isEmpty { meeting!.lang = l }
+        if meeting!.segments.isEmpty || meeting!.target.isEmpty { meeting!.target = t }
+        dirty = true
+    }
+
+    private func addChannel(_ s: String) async throws {
+        guard let m = meeting else { return }
         let box = clockBox
         let c = Channel(s, time: { box.now })
-        c.onHeard = { h in Task { @MainActor [weak self] in self?.heard(s, h) } }
+        c.onHeard = { h, l in Task { @MainActor [weak self] in self?.heard(s, h, l) } }
         c.onError = { e in Task { @MainActor [weak self] in self?.emit("error", ["code": "speech", "detail": "\(e)"]) } }
         channels.append(c)
-        do { try await c.start(lang: m.lang, audio: keep ? Store.dir(m.id).appendingPathComponent(s + ".aac") : nil) }
+        do { try await c.start(lang: lang, audio: keep ? Store.dir(m.id).appendingPathComponent(s + ".aac") : nil) }
         catch { channels.removeAll { $0 === c }; await c.stop(); throw error }
     }
 
@@ -107,7 +139,7 @@ import AppKit
         if who == "me", files == nil { guard await AVCaptureDevice.requestAccess(for: .audio) else { throw KashaError(code: "mic-denied") } }
         guard meeting?.id == m.id, !stopping else { return }
         if !channels.contains(where: { $0.who == who }) {
-            try await addChannel(who, m)
+            try await addChannel(who)
             guard meeting?.id == m.id, !stopping else { if let c = channels.first(where: { $0.who == who }), meeting == nil { await c.stop() }; return }
             if keep, !meeting!.audio.contains(who + ".aac") { meeting!.audio.append(who + ".aac"); dirty = true }
         }
@@ -168,8 +200,9 @@ import AppKit
 
     private func persist() { if let m = meeting { do { try Store.save(m); dirty = false } catch { emit("error", ["code": "disk", "detail": error.localizedDescription]) } } }
 
-    private func heard(_ who: String, _ h: Heard) {
+    private func heard(_ who: String, _ h: Heard, _ l: String) {
         guard meeting != nil else { return }
+        let translator = translators[l + ">" + target]
         if h.text.isEmpty { if h.final { partial[who] = nil; emit("partial", ["who": who, "text": ""]) }; return }
         lastSpeech = clockBox.now; idleWarned = false
         if !h.final {
@@ -190,12 +223,12 @@ import AppKit
             let gone = meeting!.segments.suffix(12).filter { $0.who == "me" && Recorder.repeats(Heard(text: $0.text, start: $0.t, length: $0.d, final: true), said) }.map(\.id)
             if !gone.isEmpty { meeting!.segments.removeAll { gone.contains($0.id) }; emit("removed", ["ids": gone]) }
         }
-        let s = Segment(id: nextId, who: who, t: h.start, d: h.length, text: h.text, tr: nil)
+        let s = Segment(id: nextId, who: who, t: h.start, d: h.length, text: h.text, tr: nil, lang: l == meeting!.lang ? nil : l)
         nextId += 1
         let at = meeting!.segments.lastIndex { $0.t <= s.t }.map { $0 + 1 } ?? 0
         meeting!.segments.insert(s, at: at)
         dirty = true
-        emit("segment", ["who": who, "id": s.id, "t": s.t, "d": s.d, "text": s.text])
+        emit("segment", ["who": who, "id": s.id, "t": s.t, "d": s.d, "text": s.text, "lang": l])
         translator?.translate(s.text) { [weak self] tr in
             guard let self, let tr, let i = self.meeting?.segments.firstIndex(where: { $0.id == s.id }) else { return }
             self.meeting!.segments[i].tr = tr; self.dirty = true
@@ -235,14 +268,14 @@ import AppKit
         for c in channels { await c.stop() }
         // Results hop to the main actor in their own tasks: let them land, then finish the translations.
         for _ in 0..<5 { await Task.yield(); try? await Task.sleep(for: .milliseconds(40)) }
-        await translator?.drain()
+        for t in translators.values { await t.drain() }
         meeting!.status = "done"
         meeting!.duration = clockBox.now
         persist()
         meeting!.audio = await AudioFiles.settle(meeting!)
         persist()
         let m = meeting
-        channels = []; translator = nil; meeting = nil; stopping = false; base = 0; clockBox.set(0, nil)
+        channels = []; translators = [:]; meeting = nil; stopping = false; base = 0; clockBox.set(0, nil)
         if let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
         return m
     }

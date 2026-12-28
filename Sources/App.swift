@@ -134,7 +134,7 @@ final class Grip: NSView {
             for (t, k, key) in items { if t == "-" { m.addItem(.separator()); continue }; let i = NSMenuItem(title: t, action: #selector(shortcut(_:)), keyEquivalent: key); i.target = self; i.representedObject = k; m.addItem(i) }
             let i = NSMenuItem(); i.submenu = m; bar.addItem(i)
         }
-        act(ru ? "Запись" : "Recording", [(ru ? "Начать или завершить" : "Start or finish", "record", "r"), (ru ? "Пауза" : "Pause", "pause", "p"), (ru ? "Отметить важное" : "Mark as important", "star", "d")])
+        act(ru ? "Запись" : "Recording", [(ru ? "Начать или завершить" : "Start or finish", "record", "r"), (ru ? "Пауза" : "Pause", "pause", "p"), (ru ? "Отметить важное" : "Mark as important", "star", "d"), ("-", "", ""), (ru ? "Предыдущий язык встречи" : "Previous meeting language", "lang", "l")])
         act(ru ? "Вид" : "View", [(ru ? "Крупнее" : "Larger text", "bigger", "+"), (ru ? "Мельче" : "Smaller text", "smaller", "-"), (ru ? "Обычный размер" : "Default size", "normal", "0"), ("-", "", ""),
                                   (ru ? "Больше места тексту" : "More room for text", "read", "e"), (ru ? "Поверх окон" : "Keep on top", "pin", "t"), (ru ? "Найти" : "Find", "find", "f"), ("-", "", ""),
                                   (ru ? "Первая вкладка" : "First tab", 1, "1"), (ru ? "Вторая вкладка" : "Second tab", 2, "2"), (ru ? "Третья вкладка" : "Third tab", 3, "3")])
@@ -193,21 +193,25 @@ final class Grip: NSView {
         return (found.first { !NSRunningApplication.runningApplications(withBundleIdentifier: $0.0).isEmpty } ?? found.first)?.1
     }
 
-    /// Both apps open a new chat with the text already typed in. Claude takes 16 KB that way, so a long meeting goes through the clipboard and only the request is typed.
-    static func handoff(_ app: String?, prompt: String, body: String) -> (link: URL?, clip: String, mode: String) {
-        let ask = String(prompt.drop { $0 == "/" || $0.isWhitespace }), all = ask + "\n\n---\n\n" + body
-        func link(_ text: String) -> URL? {
+    /// The meeting as one file for a chat. It lives in the meeting's own folder and goes to the Trash with it.
+    static func chatFile(_ m: Meeting, since: Double) throws -> URL {
+        let f = Store.dir(m.id).appendingPathComponent(m.id + ".md")
+        try Store.markdown(m, translation: false, since: since).write(to: f, atomically: true, encoding: .utf8)
+        return f
+    }
+
+    /// A link that opens a new chat with the request typed in. Claude takes the file in the same link, ChatGPT gets it opened right after.
+    static func chatLink(_ app: String?, prompt: String, file: URL) -> (link: URL, thenFile: Bool)? {
+        let ask = String(prompt.drop { $0 == "/" || $0.isWhitespace })
+        func q(_ s: String) -> String {
             var free = CharacterSet.alphanumerics; free.formIntersection(CharacterSet(charactersIn: Unicode.Scalar(0)..<Unicode.Scalar(128))); free.insert(charactersIn: "-._~")
-            guard let q = text.addingPercentEncoding(withAllowedCharacters: free) else { return nil }
-            return switch app {
-            case "com.anthropic.claudefordesktop": URL(string: "claude://claude.ai/new?q=\(q)&surface=chat")
-            case "com.openai.codex": URL(string: "codex://new?prompt=\(q)")
-            default: nil
-            }
+            return s.addingPercentEncoding(withAllowedCharacters: free) ?? ""
         }
-        if all.utf8.count <= 15_000, let l = link(all) { return (l, all, "all") }
-        if ask.utf8.count <= 15_000, let l = link(ask) { return (l, body, "long") }
-        return (nil, all, "copy")
+        switch app {
+        case "com.anthropic.claudefordesktop": return URL(string: "claude://cowork/new?q=\(q(ask))&file=\(q(file.path))").map { ($0, false) }
+        case "com.openai.codex": return URL(string: "codex://new?prompt=\(q(ask))").map { ($0, true) }
+        default: return nil
+        }
     }
 
     /// Runs a script against the real page and the real store, prints what it returns. Use it with KASHA_HOME set to a scratch folder.
@@ -221,9 +225,9 @@ final class Grip: NSView {
                 for t in ["claude", "chatgpt"] { print("opens", t, App.chatApp(t)?.path ?? "website") }
                 for a in CallApp.list() { let id = a["id"] as! String; print("app", a["name"]!, a["installed"] as! Bool ? "" : "(missing)", a["open"] as! Bool ? "open" : "", "sound processes:", AudioProcess.of(id).count) }
                 for (n, id) in [("claude", "com.anthropic.claudefordesktop"), ("chatgpt", "com.openai.codex"), ("classic", "com.openai.chat")] {
-                    let short = App.handoff(id, prompt: "/Итоги & что дальше? 100%", body: "Привет + #1"), long = App.handoff(id, prompt: "Итоги", body: String(repeating: "слово ", count: 4000))
-                    let back = short.link.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems?.first?.value }
-                    print("handoff", n, short.mode, long.mode, short.link == nil ? "no link" : back == short.clip ? "text intact" : "TEXT CHANGED", long.link?.absoluteString.prefix(40) ?? "", "clipboard", long.clip.count)
+                    let ask = "Итоги & что дальше? 100% + #1", f = URL(fileURLWithPath: "/tmp/a b/встреча & 1.md"), h = App.chatLink(id, prompt: "/" + ask, file: f)
+                    let back = h.flatMap { URLComponents(url: $0.link, resolvingAgainstBaseURL: false)?.queryItems?.compactMap(\.value) }
+                    print("handoff", n, h == nil ? "copies the text" : back == (h!.thenFile ? [ask] : [ask, f.path]) ? "link intact" : "LINK CHANGED", h?.thenFile == true ? "then opens the file" : "")
                 }
                 print("menu", NSApp.mainMenu!.items.compactMap { $0.submenu?.title })
             } catch { print("FAILED", error) }
@@ -246,7 +250,7 @@ final class Grip: NSView {
             return ["speech": await Engine.ready(l), "translation": await Translator.status(l, t)] as [String: Any]
         case "prepare":
             let l = b["lang"] as? String ?? s.lang, t = b["target"] as? String ?? s.target
-            if !(await Engine.ready(l)) { try await Engine.install(l) { p in Task { @MainActor in self.send("installing", ["p": p]) } } }
+            if !(await Engine.ready(l)) { try await Engine.install(l, keep: recorder.meeting == nil ? "" : recorder.lang) { p in Task { @MainActor in self.send("installing", ["p": p]) } } }
             if await Translator.status(l, t) == "download" {
                 let (a, z) = Translator.pair(l, t)
                 let ok = await withCheckedContinuation { (k: CheckedContinuation<Bool, Never>) in
@@ -267,6 +271,7 @@ final class Grip: NSView {
             try recorder.setApp(s.from)
             try await recorder.start(m, source: .live(mic: s.mic, system: s.system), keepAudio: s.keepAudio)
             return try json(recorder.meeting)
+        case "tune": try await recorder.tune(b["lang"] as? String ?? s.lang, b["target"] as? String ?? ""); return nil
         case "source": try await recorder.setSource(b["who"] as? String ?? "", b["on"] as? Bool ?? true); return nil
         case "apps": return CallApp.list()
         case "tabFolder": try TabAudio.unpack(force: true); NSWorkspace.shared.activateFileViewerSelecting([TabAudio.folder]); return nil
@@ -296,14 +301,22 @@ final class Grip: NSView {
             return try json(try await Importer.run(u, lang: s.lang, target: s.target) { self.send("importing", ["p": $0, "name": u.lastPathComponent]) })
         case "send":
             let m = try find(b), to = b["to"] as? String ?? "", app = App.chatApp(to)
-            let h = App.handoff(app.flatMap { Bundle(url: $0)?.bundleIdentifier }, prompt: b["prompt"] as? String ?? "", body: Store.markdown(m, translation: false, since: b["since"] as? Double ?? 0))
-            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(h.clip, forType: .string)
-            do {
-                if let app, let link = h.link { _ = try await NSWorkspace.shared.open([link], withApplicationAt: app, configuration: .init()) }
-                else if let app { _ = try await NSWorkspace.shared.openApplication(at: app, configuration: .init()) }
-                else if let web = App.sites[to] { NSWorkspace.shared.open(web) }
-            } catch { throw KashaError(code: "chat-app") }
-            return h.mode
+            let prompt = b["prompt"] as? String ?? "", since = b["since"] as? Double ?? 0, board = NSPasteboard.general
+            if let app, let id = Bundle(url: app)?.bundleIdentifier {
+                let file = try App.chatFile(m, since: since)
+                if let h = App.chatLink(id, prompt: prompt, file: file) {
+                    board.clearContents(); board.writeObjects([file as NSURL])   // ⌘V attaches it, should the app not take the file by itself
+                    do {
+                        _ = try await NSWorkspace.shared.open([h.link], withApplicationAt: app, configuration: .init())
+                        if h.thenFile { try await Task.sleep(for: .seconds(1.5)); _ = try await NSWorkspace.shared.open([file], withApplicationAt: app, configuration: .init()) }
+                    } catch { throw KashaError(code: "chat-app") }
+                    return "file"
+                }
+            }
+            board.clearContents(); board.setString(prompt + "\n\n---\n\n" + Store.markdown(m, translation: false, since: since), forType: .string)
+            if let app { do { _ = try await NSWorkspace.shared.openApplication(at: app, configuration: .init()) } catch { throw KashaError(code: "chat-app") } }
+            else if let web = App.sites[to] { NSWorkspace.shared.open(web) }
+            return "copy"
         case "export":
             let m = try find(b), p = NSSavePanel()
             p.nameFieldStringValue = m.id + ".md"
